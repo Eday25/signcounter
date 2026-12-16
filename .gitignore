@@ -1,0 +1,9 @@
+.env
+__pycache__/
+quota-state.json
+*.mp4
+*.mov
+*.webm
+STATUS.md
+SUBMISSION_DRAFT.md
+samples/local/

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SignCounter — ASL counter assistant (IRIS 5 Hackathon demo)</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0b1020;color:#f5f7ff;margin:0;padding:20px;max-width:900px}
+h1{font-size:2rem}.card{background:#161d38;border-radius:16px;padding:18px;margin:14px 0}
+#transcript{font-size:2.2rem;line-height:1.25;min-height:3em}
+button{font-size:1.05rem;padding:12px 16px;border-radius:12px;border:2px solid #7aa2ff;background:#1e2a52;color:#fff;cursor:pointer;margin:4px}
+button:focus{outline:4px solid #ffd166}button:disabled{opacity:.45;cursor:default}
+.chip{background:#24356b}.warn{color:#ffd166}.big{font-size:4rem}
+input[type=text]{font-size:1.2rem;padding:12px;width:70%;border-radius:12px}
+label{font-size:1.1rem}video{max-width:100%;border-radius:12px}
+</style></head><body>
+<h1>SignCounter</h1>
+<p>Two-way counter for Deaf customers: sign ASL &rarr; large English text for
+staff (Sign-Speak IRIS 5); staff reply &rarr; large text (+ optional voice)
+for the customer. <span class="warn">Live demo for IRIS 5 Hackathon judges.
+Short clips only (max 20s camera / 120s upload); a per-key credit cap
+protects the demo budget. ASL&rarr;English only.</span></p>
+
+<section class="card" aria-label="Customer signing">
+<h2>1. Customer signs</h2>
+<label><input type="checkbox" id="consent"> I consent to this clip being sent to Sign-Speak for translation</label><br>
+<input type="file" id="clip" accept="video/*" aria-label="Upload ASL clip">
+<button id="send">Translate clip</button>
+<p><button id="camStart">Use camera</button>
+<button id="camRec" disabled>Record signing (max 20s)</button>
+<button id="camStop" disabled>Stop &amp; translate</button></p>
+<video id="cam" autoplay muted playsinline aria-label="Camera preview"></video>
+<div id="transcript" aria-live="polite">Translation will appear here, large. It can take ~30 seconds.</div>
+<button id="speak">Speak translation</button>
+</section>
+
+<section class="card" aria-label="Staff reply">
+<h2>2. Staff replies</h2><div id="chips"></div>
+<input type="text" id="reply" placeholder="Type a reply…" aria-label="Type a reply">
+<button id="sendReply">Show reply</button>
+<div id="staffText" aria-live="polite" style="font-size:2rem"></div>
+</section>
+
+<section class="card" aria-label="Queue and offline cards">
+<h2>3. Queue &amp; offline phrase cards</h2>
+<button id="queue">Next queue number</button> <span class="big" id="qnum">–</span>
+<div id="cards"></div>
+<p>Offline cards and staff chips work with no API and no quota — the counter never goes blank.</p>
+</section>
+<script>
+// Publishable key: browser-safe by design (Sign-Speak v1 docs), hard-capped
+// per 30 days in the portal so public traffic cannot burn the credit reserve.
+const API="https://api.sign-speak.com/v1";
+const KEY="s8k_pk_0da2fcfc5f2d938c51c63bf1375655b628f7b4ecb444937f77968fcad1ef1abc";
+const MODEL="iris.5.view";
+const $=id=>document.getElementById(id);
+const staff=["Please wait here.","Your number will be called soon.","Please show your ID / prescription.","The pharmacist will help you next.","That will be ready in 15 minutes.","Please take a seat.","Do you need anything else?","Thank you, please come again."];
+const cards=["I need medicine for a headache, please.","I have an appointment. Where do I check in?","How much does this cost?","What is my queue number?","Can you help me, please? I am Deaf.","Where is the pharmacy counter?","Thank you very much."];
+staff.forEach(t=>{const b=document.createElement('button');b.className='chip';b.textContent=t;
+ b.onclick=()=>{$('staffText').textContent=t};$('chips').appendChild(b)});
+cards.forEach(t=>{const b=document.createElement('button');b.textContent=t;
+ b.onclick=()=>{$('transcript').textContent=t};$('cards').appendChild(b)});
+$('sendReply').onclick=()=>{$('staffText').textContent=$('reply').value};
+let q=0;$('queue').onclick=()=>{$('qnum').textContent=++q};
+$('speak').onclick=()=>speechSynthesis.speak(new SpeechSynthesisUtterance($('transcript').textContent));
+async function api(path,opt={}){opt.headers=Object.assign({Authorization:"Bearer "+KEY},opt.headers||{});
+ const r=await fetch(API+path,opt);const d=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error((d.error&&d.error.message)||("HTTP "+r.status));return d}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function translate(blob,name){
+ if(!$('consent').checked){$('transcript').textContent="⚠ Please tick consent first.";return}
+ $('transcript').textContent="Translating… (uploading clip)";
+ try{
+  const fd=new FormData();fd.append("purpose","input");fd.append("file",blob,name);
+  let f=await api("/files",{method:"POST",body:fd});
+  while(f.status==="processing"){await sleep(2000);f=await api("/files/"+f.id)}
+  if(f.status!=="ready")throw new Error("file "+f.status);
+  $('transcript').textContent="Translating… (IRIS 5 is reading your signing)";
+  let job=await api("/sign/translations",{method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({model:MODEL,input:{file_id:f.id},
+    hint:"Short phrase signed at a clinic, pharmacy or shop service counter."})});
+  while(!["completed","failed","canceled","cancelled"].includes(job.status)){
+   await sleep(2500);job=await api("/sign/translations/"+job.id)}
+  if(job.status!=="completed")throw new Error("translation "+job.status);
+  $('transcript').textContent=job.text||"(no text recognized — try again, sign at normal speed)";
+ }catch(e){$('transcript').textContent="⚠ "+e.message+" — offline cards below still work."}}
+$('send').onclick=()=>{const f=$('clip').files[0];
+ if(!f)return alert("Choose a clip first");translate(f,f.name)};
+let stream,recorder,chunks=[],recTimer;
+$('camStart').onclick=async()=>{try{stream=await navigator.mediaDevices
+ .getUserMedia({video:{width:{ideal:1280},height:{ideal:720}},audio:false});
+ $('cam').srcObject=stream;$('camRec').disabled=false}
+ catch(e){$('transcript').textContent="⚠ Camera unavailable: "+e.message}};
+$('camRec').onclick=()=>{chunks=[];recorder=new MediaRecorder(stream);
+ recorder.ondataavailable=e=>chunks.push(e.data);
+ recorder.onstop=()=>{clearTimeout(recTimer);$('camStop').disabled=true;$('camRec').disabled=false;
+  translate(new Blob(chunks,{type:recorder.mimeType||"video/webm"}),"camera.webm")};
+ recorder.start();$('camRec').disabled=true;$('camStop').disabled=false;
+ recTimer=setTimeout(()=>{if(recorder.state==="recording")recorder.stop()},20000)};
+$('camStop').onclick=()=>{if(recorder&&recorder.state==="recording")recorder.stop()};
+</script></body></html>

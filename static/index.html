@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SignCounter — ASL counter assistant</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0b1020;color:#f5f7ff;margin:0;padding:20px}
+h1{font-size:2rem} .card{background:#161d38;border-radius:16px;padding:18px;margin:14px 0}
+#transcript{font-size:2.2rem;line-height:1.25;min-height:3em}
+button{font-size:1.05rem;padding:12px 16px;border-radius:12px;border:2px solid #7aa2ff;
+ background:#1e2a52;color:#fff;cursor:pointer;margin:4px} button:focus{outline:4px solid #ffd166}
+.chip{background:#24356b}.warn{color:#ffd166}.big{font-size:4rem}
+input[type=text]{font-size:1.2rem;padding:12px;width:70%;border-radius:12px}
+label{font-size:1.1rem} @media (prefers-contrast:more){body{background:#000}}
+</style></head><body>
+<h1>SignCounter</h1>
+<p>Two-way counter for Deaf customers: sign &rarr; large text for staff;
+staff reply &rarr; large text (+ optional voice) for the customer.
+<span class="warn" id="mode">checking mode…</span></p>
+
+<section class="card" aria-label="Customer signing">
+<h2>1. Customer signs</h2>
+<label><input type="checkbox" id="consent"> I consent to this clip being sent for translation</label><br>
+<input type="file" id="clip" accept="video/*" aria-label="Upload ASL clip">
+<button id="send">Translate clip</button>
+<p><button id="camStart">Use camera</button>
+<button id="camRec" disabled>Record signing (max 20s)</button>
+<button id="camStop" disabled>Stop &amp; translate</button></p>
+<video id="cam" autoplay muted playsinline style="max-width:100%;border-radius:12px" aria-label="Camera preview"></video>
+<p>Demo samples (mock until live API is connected):
+<button class="sample" data-name="clinic.mp4">Clinic</button>
+<button class="sample" data-name="pharmacy.mp4">Pharmacy</button>
+<button class="sample" data-name="price.mp4">Price</button></p>
+<div id="transcript" aria-live="polite">Translation will appear here, large.</div>
+<button id="speak">🔊 Speak translation</button>
+</section>
+
+<section class="card" aria-label="Staff reply">
+<h2>2. Staff replies</h2><div id="chips"></div>
+<input type="text" id="reply" placeholder="Type a reply…" aria-label="Type a reply">
+<button id="sendReply">Show reply</button>
+<div id="staffText" aria-live="polite" style="font-size:2rem"></div>
+</section>
+
+<section class="card" aria-label="Queue and offline cards">
+<h2>3. Queue &amp; offline phrase cards</h2>
+<button id="queue">Next queue number</button> <span class="big" id="qnum">–</span>
+<div id="cards"></div>
+<p>Offline cards and staff chips work with no API and no quota — the counter never goes blank.</p>
+</section>
+<script>
+const $=id=>document.getElementById(id);
+async function j(url,opt){const r=await fetch(url,opt);const d=await r.json();
+ if(!r.ok)throw new Error(d.error||r.status);return d}
+j('/api/health').then(d=>{$('mode').textContent=
+ d.adapter==='mock'?'MOCK MODE — sample translations, real Sign-Speak API not connected yet.'
+ :'Live API mode. Quota used: '+d.quota.used_minutes+' min.'});
+j('/api/phrases?category=clinic').then(d=>{
+ d.staff_replies.forEach(t=>{const b=document.createElement('button');
+  b.className='chip';b.textContent=t;b.onclick=()=>showReply(t);$('chips').appendChild(b)});
+ d.customer_cards.forEach(t=>{const b=document.createElement('button');
+  b.textContent=t;b.onclick=()=>{$('transcript').textContent=t};$('cards').appendChild(b)})});
+async function showReply(t){$('staffText').textContent=t;
+ await j('/api/reply',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({text:t})})}
+$('sendReply').onclick=()=>showReply($('reply').value);
+async function translate(name,b64,dur){try{const d=await j('/api/transcribe',{method:'POST',
+ headers:{'Content-Type':'application/json'},body:JSON.stringify(
+ {filename:name,clip_base64:b64,duration_sec:Math.min(120,Math.max(1,dur||6)),consent:$('consent').checked})});
+ $('transcript').textContent=d.text+'  ['+d.source+']'}
+ catch(e){$('transcript').textContent='⚠ '+e.message}}
+document.querySelectorAll('.sample').forEach(b=>b.onclick=()=>
+ translate(b.dataset.name,btoa('sample:'+b.dataset.name)));
+$('send').onclick=()=>{const f=$('clip').files[0];if(!f)return alert('Choose a clip first');
+ const v=document.createElement('video');v.preload='metadata';
+ v.onloadedmetadata=()=>{const r=new FileReader();
+  r.onload=()=>translate(f.name,r.result.split(',')[1],v.duration||6);
+  r.readAsDataURL(f)};
+ v.onerror=()=>{const r=new FileReader();
+  r.onload=()=>translate(f.name,r.result.split(',')[1],6);r.readAsDataURL(f)};
+ v.src=URL.createObjectURL(f)};
+let stream,recorder,chunks=[],recStart=0,recTimer;
+$('camStart').onclick=async()=>{try{stream=await navigator.mediaDevices
+ .getUserMedia({video:{width:{ideal:1280},height:{ideal:720}},audio:false});
+ $('cam').srcObject=stream;$('camRec').disabled=false}
+ catch(e){$('transcript').textContent='⚠ Camera unavailable: '+e.message}};
+$('camRec').onclick=()=>{chunks=[];recorder=new MediaRecorder(stream);
+ recorder.ondataavailable=e=>chunks.push(e.data);
+ recorder.onstop=()=>{clearTimeout(recTimer);$('camStop').disabled=true;
+  $('camRec').disabled=false;const dur=(Date.now()-recStart)/1000;
+  const blob=new Blob(chunks,{type:recorder.mimeType||'video/webm'});
+  const r=new FileReader();
+  r.onload=()=>translate('camera.webm',r.result.split(',')[1],dur);
+  r.readAsDataURL(blob)};
+ recStart=Date.now();recorder.start();$('camRec').disabled=true;
+ $('camStop').disabled=false;
+ recTimer=setTimeout(()=>{if(recorder.state==='recording')recorder.stop()},20000)};
+$('camStop').onclick=()=>{if(recorder&&recorder.state==='recording')recorder.stop()};
+$('speak').onclick=()=>speechSynthesis.speak(
+ new SpeechSynthesisUtterance($('transcript').textContent));
+$('queue').onclick=async()=>{$('qnum').textContent=
+ (await j('/api/queue',{method:'POST',body:'{}'})).queue_number};
+</script></body></html>
